@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Campus RAG Chat — Demo UI</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root { --bg:#f6f7fb; --card:#fff; --accent:#0b5fff; --muted:#666; }
+    body { margin:0; font-family:Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:var(--bg); color:#111; }
+    .app { display:grid; grid-template-columns:320px 1fr; height:100vh; }
+    .left { padding:18px; border-right:1px solid #e6e9ef; background:#fff; box-shadow: 0 1px 0 rgba(0,0,0,0.02); }
+    .left h2 { margin:0 0 12px 0; font-size:18px; }
+    .kb-list { display:flex; flex-direction:column; gap:8px; max-height:calc(100vh - 120px); overflow:auto; }
+    .kb-card { background:var(--card); padding:10px; border-radius:8px; box-shadow:0 6px 18px rgba(12,24,48,0.04); cursor:pointer; }
+    .kb-card .title { font-weight:600; font-size:13px; }
+    .kb-card .meta { font-size:12px; color:var(--muted); margin-top:6px; }
+    .main { display:flex; flex-direction:column; }
+    .header { padding:14px 18px; border-bottom:1px solid #e9edf3; background:linear-gradient(180deg,white, #fbfdff); }
+    .chat-area { padding:18px; flex:1; overflow:auto; display:flex; flex-direction:column; gap:12px; background: linear-gradient(180deg, #f7fafc, transparent); }
+    .msg { max-width:78%; padding:10px 12px; border-radius:10px; box-shadow:0 6px 18px rgba(12,24,48,0.04); }
+    .msg.user { margin-left:auto; background:linear-gradient(180deg, #dff0ff, #cfe8ff); color:#03396b; text-align:right; }
+    .msg.bot { margin-right:auto; background:var(--card); color:#111; }
+    .composer { display:flex; gap:8px; padding:12px 18px; border-top:1px solid #e9edf3; }
+    .composer input { flex:1; padding:10px 12px; border:1px solid #e3e6ee; border-radius:8px; font-size:14px; }
+    .composer button { padding:10px 14px; border-radius:8px; border:0; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+    .sources { font-size:13px; color:var(--muted); margin-top:6px; display:flex; gap:8px; flex-wrap:wrap; }
+    .chip { background:#f1f6ff; border:1px solid #e6f0ff; padding:6px 8px; border-radius:999px; font-size:12px; color:#0b5fff; }
+    .debug { font-family:monospace; font-size:12px; color:#444; background:#fff; padding:8px; border-radius:6px; border:1px dashed #eee; margin-top:6px; max-height:140px; overflow:auto; }
+    footer.small { font-size:12px; color:var(--muted); padding:8px 18px; border-top:1px solid #f0f2f6; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="left">
+      <h2>Campus KB — Quick Access</h2>
+      <div style="display:flex; gap:8px; margin-bottom:12px;">
+        <button id="btn-faqs" style="flex:1;padding:8px;border-radius:8px;border:1px solid #e6e9ef;background:#fafbff;cursor:pointer">FAQs</button>
+        <button id="btn-events" style="padding:8px;border-radius:8px;border:1px solid #e6e9ef;background:#fff;cursor:pointer">Events</button>
+      </div>
+      <div class="kb-list" id="kb-list"></div>
+    </aside>
+
+    <main class="main">
+      <div class="header">
+        <strong>Campus Assistant</strong> <span style="color:var(--muted); margin-left:8px; font-size:13px;">Ask about schedules, library, dining, events, admin procedures</span>
+      </div>
+
+      <div id="chat" class="chat-area"></div>
+
+      <div class="composer">
+        <input id="input" placeholder="Ask: e.g., 'When does the library close today?'" />
+        <button id="send">Send</button>
+      </div>
+
+      <footer class="small">This is a demo UI for the RAG chat. Answers are retrieved from the local KB and synthesized by the backend.</footer>
+    </main>
+  </div>
+
+  <script>
+    const chatEl = document.getElementById('chat');
+    const inputEl = document.getElementById('input');
+    const sendBtn = document.getElementById('send');
+    const kbList = document.getElementById('kb-list');
+    const sessionId = 'web-demo-session';
+
+    function appendMessage(who, html) {
+      const d = document.createElement('div');
+      d.className = 'msg ' + (who === 'user' ? 'user' : 'bot');
+      d.innerHTML = html;
+      chatEl.appendChild(d);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    async function sendMessage(text) {
+      if (!text.trim()) return;
+      appendMessage('user', `<div>${escapeHtml(text)}</div>`);
+      inputEl.value = '';
+      try {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ session_id: sessionId, message: text })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(()=>({detail:'Server error'}));
+          appendMessage('bot', `<div><strong>Error:</strong> ${escapeHtml(err.detail || 'Unknown')}</div>`);
+          return;
+        }
+        const js = await res.json();
+        // build bot bubble with sources and optional debug
+        let html = `<div>${escapeHtml(js.answer || js.reply || js.reply_text || '')}</div>`;
+        if (js.sources && js.sources.length) {
+          html += `<div class="sources">` + js.sources.map(s => `<span class="chip">${escapeHtml(s.title || s.source || s.id || s.name)}</span>`).join('') + `</div>`;
+        }
+        // include debug prompt snippet if available (collapsible)
+        if (js.debug && js.debug.prompt_snippet) {
+          html += `<details style="margin-top:8px;"><summary style="font-size:13px;color:var(--muted)">Prompt / debug (show)</summary><div class="debug">${escapeHtml(js.debug.prompt_snippet)}</div></details>`;
+        }
+        appendMessage('bot', html);
+      } catch (e) {
+        appendMessage('bot', `<div><strong>Network error</strong>: ${escapeHtml(e.message)}</div>`);
+      }
+    }
+
+    function escapeHtml(str) {
+      if (!str && str !== 0) return '';
+      return String(str).replace(/[&<>"'`=\/]/g, function (s) {
+        return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','/':'&#x2F;','`':'&#x60;','=':'&#x3D;'})[s];
+      });
+    }
+
+    sendBtn.addEventListener('click', () => sendMessage(inputEl.value));
+    inputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendMessage(inputEl.value); });
+
+    // Load KB lists
+    document.getElementById('btn-faqs').addEventListener('click', async () => {
+      const r = await fetch('/api/faqs');
+      const j = await r.json();
+      showKB(j.faqs || []);
+    });
+    document.getElementById('btn-events').addEventListener('click', async () => {
+      const r = await fetch('/api/events');
+      const j = await r.json();
+      showKB(j.events || [], true);
+    });
+
+    function showKB(items, isEvent=false) {
+      kbList.innerHTML = '';
+      items.forEach(it => {
+        const el = document.createElement('div');
+        el.className = 'kb-card';
+        if (isEvent) {
+          el.innerHTML = `<div class="title">${escapeHtml(it.title || it.name)}</div><div class="meta">${escapeHtml(it.start_ts || it.location || '')}</div>`;
+        } else {
+          el.innerHTML = `<div class="title">${escapeHtml(it.question || it.title || it.name)}</div><div class="meta">${escapeHtml(it.answer || it.text || it.location || '')}</div>`;
+        }
+        el.onclick = () => {
+          // when clicked, send the FAQ title as a query
+          const q = (it.question || it.title || it.name);
+          inputEl.value = q;
+          sendMessage(q);
+        };
+        kbList.appendChild(el);
+      });
+    }
+
+    // welcome message
+    appendMessage('bot', `<div><strong>Welcome!</strong> Try: "When does the library close today?", "How to apply for a transcript?", or click a FAQ on the left.</div>`);
+
+  </script>
+</body>
+</html>
